@@ -1,6 +1,6 @@
 [project]
 name = "pyidm"
-version = "2.1.0"
+version = "2.2.0"
 description = "Multi-connection download manager (IDM-style) with PySide6 GUI and browser extension"
 readme = "README.md"
 requires-python = ">=3.10"

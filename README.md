@@ -67,6 +67,31 @@ one and PyIDM downloads it in the background.
   (Origin, Authorization, CDN tokens), so protected streams download instead of
   failing with 403.
 
+### Reels and social feeds
+
+On Instagram (reels feed, home feed, profile grid), X, TikTok, Facebook and
+YouTube Shorts the button downloads **the video you are looking at**: the
+extension finds that post's own link (the address bar on reels feeds, or the
+post's permalink in the feed) instead of using the page address. Vertical
+videos are labelled by their short side (a 1080×1920 reel is "1080p"), and the
+post id is added to the file name so reels with the same caption never
+overwrite each other.
+
+### Safety guardrails
+
+* **Pairing.** The app only accepts extensions you approved. The first time the
+  extension connects, PyIDM asks *Connect browser extension?*; anything else
+  installed in your browser is refused.
+* **No history replays.** Only downloads that started in the last few seconds
+  are captured, never items from the browser's download history.
+* **No duplicates.** A link that already finished and is still on disk is not
+  downloaded again silently; for normal clicks the Add dialog warns you first.
+* **One dialog at a time.** Requests that arrive while a dialog is open are
+  collected into a single list, and quitting always works.
+* **Rate limit.** At most 30 add requests per minute per caller.
+* **Same-site permalinks only**, http(s) URLs only, request headers filtered,
+  and the API listens on 127.0.0.1 only.
+
 ### Browser shortcuts
 
 * **Alt+click** a link to let the browser download it instead of PyIDM.

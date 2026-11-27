@@ -41,7 +41,10 @@ async function load() {
 function refreshStatus() {
   chrome.runtime.sendMessage({ type: "ping" }, (res) => {
     const el = $("status");
-    if (res?.alive) {
+    if (res?.pairing) {
+      el.textContent = "PyIDM is asking to connect this extension — click “Allow” in the PyIDM window.";
+      el.className = "status bad";
+    } else if (res?.alive) {
       el.textContent = "Connected to PyIDM ✓";
       el.className = "status ok";
     } else {

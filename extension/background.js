@@ -51,13 +51,22 @@ async function sendToApp(payload, timeoutMs = 2000) {
   }
 }
 
-async function ping() {
+// {alive, pairing}: pairing = app is running but hasn't approved this extension yet
+async function pingStatus() {
   try {
-    return !!(await appPost("/ping", {}, 1000)).app;
+    const r = await appPost("/ping", {}, 1000);
+    return { alive: !!r.app, pairing: r.error === "pairing_required" };
   } catch {
-    return false;
+    return { alive: false, pairing: false };
   }
 }
+async function ping() {
+  return (await pingStatus()).alive;
+}
+
+// Ask to be paired as soon as the browser starts, so the approval prompt shows
+// up in PyIDM before the first real download needs it.
+chrome.runtime.onStartup.addListener(() => { pingStatus(); });
 
 function extOf(name) {
   const clean = (name || "").split(/[?#]/)[0];
@@ -102,7 +111,18 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 // ---------------------------------------------------------------------------
 let bypassUntil = 0; // Alt+click in a page: let the next download go to Chrome
 
+// Chrome can report items from its download *history* through onCreated
+// (browser start, extension reload, history sync). Only a download that is
+// running right now and started moments ago is a real new click.
+const MAX_AGE_MS = 15000;
+function isFreshDownload(item) {
+  if (item.state && item.state !== "in_progress") return false;
+  const started = Date.parse(item.startTime || "");
+  return !Number.isFinite(started) || Date.now() - started < MAX_AGE_MS;
+}
+
 function shouldCapture(item, cfg) {
+  if (!isFreshDownload(item)) return false;
   const url = item.finalUrl || item.url || "";
   if (!/^https?:/i.test(url)) return false; // skip blob:, data:, file:
   if (item.byExtensionId === chrome.runtime.id) return false; // our own fallback
@@ -131,7 +151,8 @@ chrome.downloads.onCreated.addListener(async (item) => {
   const cfg = await settings();
   if (!cfg.enabled || !shouldCapture(item, cfg)) return;
   // Pause first so Chrome doesn't race ahead while we talk to the app.
-  try { await chrome.downloads.pause(item.id); } catch { /* not pausable yet */ }
+  let paused = false;
+  try { await chrome.downloads.pause(item.id); paused = true; } catch { /* not pausable yet */ }
   const url = item.finalUrl || item.url;
   const name = (item.filename || "").split(/[\\/]/).pop();
   const ok = await handOver(url, { referrer: item.referrer, filename: name });
@@ -139,8 +160,8 @@ chrome.downloads.onCreated.addListener(async (item) => {
     if (ok) {
       await chrome.downloads.cancel(item.id);
       await chrome.downloads.erase({ id: item.id });
-    } else {
-      await chrome.downloads.resume(item.id);
+    } else if (paused) {
+      await chrome.downloads.resume(item.id); // only undo our own pause
     }
   } catch {
     /* already finished or gone */
@@ -151,6 +172,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
 // Context menus
 // ---------------------------------------------------------------------------
 chrome.runtime.onInstalled.addListener(() => {
+  pingStatus(); // triggers the pairing prompt in PyIDM
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: "pyidm-download", title: "Download with PyIDM", contexts: ["link", "video", "audio", "image"] });
     chrome.contextMenus.create({ id: "pyidm-selected", title: "Download selected links with PyIDM", contexts: ["selection"] });
@@ -218,7 +240,9 @@ function collectLinks(selectedOnly) {
 const MANIFEST_RE = /\.(m3u8|mpd)(\?|$)/i;
 const FILE_RE = /\.(mp4|webm|mkv|mov|m4v|mp3|m4a|aac|ogg|opus|flac|wav)(\?|$)/i;
 const SEGMENT_RE = /\.(ts|m4s|m4f|aac)(\?|$)|\/(seg|chunk|frag)[-_]?\d+/i;
-const SKIP_HOST_RE = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.com)$/i;
+// Sites whose players fetch DASH pieces (video-only / audio-only tracks) that
+// look like files but aren't the whole video: the page extractor handles them.
+const SKIP_HOST_RE = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.com|fbcdn\.net|cdninstagram\.com|tiktokcdn\.com|tiktokcdn-us\.com|video\.twimg\.com)$/i;
 const RANGE_PARAMS = ["bytestart", "byteend", "range", "rn", "rbuf"];
 const MIN_FILE_BYTES = 300 * 1024;
 
@@ -358,6 +382,16 @@ async function directFiles(tabId, frameId, videoSrc) {
   return items.slice(0, 6).map((i) => ({ url: i.url, size: i.size, ext: i.ext || "mp4", label: (i.ext || "video").toUpperCase() }));
 }
 
+// Accept a page-supplied permalink only if it is http(s) and on the same site
+// as the tab or frame that sent it, so a page can't point PyIDM elsewhere.
+function safePageUrl(url, sender) {
+  if (!url || !/^https?:/i.test(url)) return "";
+  const site = (h) => h.split(".").slice(-2).join(".");
+  const host = hostOf(url);
+  const ok = [sender.tab?.url, sender.url].some((u) => u && site(hostOf(u)) === site(host));
+  return ok ? url : "";
+}
+
 async function streamOptions(tabId, frameId, pageUrl, frameUrl) {
   await restore();
   const tries = [{ url: pageUrl }];
@@ -368,6 +402,7 @@ async function streamOptions(tabId, frameId, pageUrl, frameUrl) {
   for (const t of tries) {
     try {
       const out = await appPost("/formats", await requestContext(t.url, pageUrl, t.headers), 60000);
+      if (out.error === "pairing_required") return { pairing: true, options: [] };
       if (out.options?.length) return { ...out, sourceUrl: t.url };
       lastError = out.error || lastError;
     } catch (e) {
@@ -395,7 +430,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   switch (msg?.type) {
     case "ping":
     case "grab:ping":
-      ping().then((alive) => reply({ alive }));
+      pingStatus().then(reply);
       return true;
     case "grab:bypass": // Alt+click: next download goes to Chrome
       bypassUntil = Date.now() + 3000;
@@ -404,7 +439,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       directFiles(tabId, frameId, msg.videoSrc).then((files) => reply({ files }));
       return true;
     case "grab:streams":
-      streamOptions(tabId, frameId, sender.tab?.url || msg.pageUrl, msg.frameUrl)
+      // The content script sends the permalink of the video under the cursor
+      // (e.g. the reel on screen); fall back to the tab URL.
+      streamOptions(tabId, frameId, safePageUrl(msg.pageUrl, sender) || sender.tab?.url, msg.frameUrl)
         .then(reply)
         .catch((e) => reply({ options: [], error: String(e.message || e) }));
       return true;

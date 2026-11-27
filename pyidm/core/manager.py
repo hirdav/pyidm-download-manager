@@ -194,6 +194,15 @@ class DownloadManager:
             self.limiter.set_rate(int(self.settings["global_speed_limit"]) * 1024)
         self._schedule()
 
+    def find_existing(self, url: str, format: str = "") -> Download | None:
+        """A finished download of the same link whose file is still on disk."""
+        with self._lock:
+            for d in self.downloads.values():
+                if (d.url == url and d.status == Status.COMPLETED and d.format == (format or d.format)
+                        and d.filename and os.path.exists(d.path)):
+                    return d
+        return None
+
     def snapshot(self) -> list[Download]:
         with self._lock:
             return sorted(self.downloads.values(), key=lambda x: x.queue_pos)

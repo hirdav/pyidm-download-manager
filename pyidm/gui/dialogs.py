@@ -27,7 +27,7 @@ class AddDownloadDialog(QDialog):
     """Ask for a URL, probe it in the background, let the user pick where it goes."""
 
     def __init__(self, settings: dict, parent=None, url: str = "", filename: str = "",
-                 headers: dict | None = None):
+                 headers: dict | None = None, warning: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Add download")
         self.setMinimumWidth(560)
@@ -60,7 +60,7 @@ class AddDownloadDialog(QDialog):
         self.speed.setSuffix(" KB/s")
         self.speed.setSpecialValueText("Unlimited")
         self.info = QLabel("")
-        self.info.setStyleSheet("color: gray;")
+        self.info.setStyleSheet("color: #8A8A8A;")
 
         form = QFormLayout()
         form.addRow("URL", self.url)
@@ -75,11 +75,17 @@ class AddDownloadDialog(QDialog):
         self.start_btn = buttons.addButton("Start download", QDialogButtonBox.AcceptRole)
         buttons.addButton(QDialogButtonBox.Cancel)
         self.start_btn.setDefault(True)
+        self.start_btn.setProperty("primary", True)
         self.later_btn.clicked.connect(self._later)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        if warning:
+            note = QLabel("⚠  " + warning)
+            note.setWordWrap(True)
+            note.setStyleSheet("background:#FFF4E5; color:#8A4B00; border-radius:8px; padding:8px 10px;")
+            layout.addWidget(note)
         layout.addLayout(form)
         layout.addWidget(buttons)
         if url:
@@ -204,10 +210,11 @@ class SettingsDialog(QDialog):
         h.addRow("Local API port", self.port)
         h.addRow("API token (for scripts)", trow)
         note = QLabel("Port changes apply after restart. The extension doesn't need the token.")
-        note.setStyleSheet("color: gray;")
+        note.setStyleSheet("color: #8A8A8A;")
         h.addRow(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setProperty("primary", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
@@ -283,6 +290,7 @@ class BatchDialog(QDialog):
         start = buttons.addButton("Download checked", QDialogButtonBox.AcceptRole)
         buttons.addButton(QDialogButtonBox.Cancel)
         start.setDefault(True)
+        start.setProperty("primary", True)
         later.clicked.connect(self._later)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

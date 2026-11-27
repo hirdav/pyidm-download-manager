@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import os
+import time
 
 from PySide6.QtCore import QItemSelectionModel, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFormLayout, QHeaderView, QLabel, QMainWindow, QMenu,
-    QMessageBox, QSplitter, QStyle, QSystemTrayIcon, QTableView, QToolBar, QTreeWidget,
+    QDialog, QMessageBox, QSplitter, QStyle, QSystemTrayIcon, QTableView, QToolBar, QTreeWidget,
     QTreeWidgetItem, QWidget, QCheckBox,
 )
 
@@ -24,6 +25,7 @@ class Bridge(QObject):
     """Carries events from worker threads onto the GUI thread (queued signals)."""
     changed = Signal(str, str)          # event, download id
     browser_add = Signal(dict)
+    pair_request = Signal(str)
 
 
 FILTERS = {
@@ -52,8 +54,11 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_tray()
 
+        self.bridge.pair_request.connect(self._on_pair_request)
         self.api = ApiServer(int(self.m.settings["server_port"]), self.m.settings["server_token"],
-                             self._api_add, self._api_formats)
+                             self._api_add, self._api_formats,
+                             trusted=set(self.m.settings.get("trusted_extensions") or []),
+                             on_pair_request=self.bridge.pair_request.emit)
         if not self.api.start():
             self.statusBar().showMessage(
                 f"Browser integration off: port {self.m.settings['server_port']} is busy", 10000)
@@ -159,7 +164,9 @@ class MainWindow(QMainWindow):
         split.addWidget(self.side)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
-        split.setSizes([170, 930])
+        split.setChildrenCollapsible(False)
+        self.side.setMinimumWidth(150)
+        split.setSizes([180, 920])
         self.setCentralWidget(split)
 
         self.speed_lbl = QLabel()
@@ -175,7 +182,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Show PyIDM", self.showNormal)
             menu.addAction(self.a_add)
             menu.addSeparator()
-            menu.addAction("Quit", QApplication.quit)
+            menu.addAction("Quit", self.quit_app)
             self.tray.setContextMenu(menu)
             self.tray.activated.connect(lambda r: r == QSystemTrayIcon.Trigger and self.showNormal())
             self.tray.setToolTip("PyIDM")
@@ -235,8 +242,9 @@ class MainWindow(QMainWindow):
                 self.tray.showMessage("Download complete", d.filename, QSystemTrayIcon.Information, 4000)
 
     # ----------------------------------------------------------------- actions
-    def add_dialog(self, url: str = "", filename: str = "", headers: dict | None = None):
-        dlg = AddDownloadDialog(self.m.settings, self, url=url, filename=filename, headers=headers)
+    def add_dialog(self, url: str = "", filename: str = "", headers: dict | None = None, warning: str = ""):
+        dlg = AddDownloadDialog(self.m.settings, self, url=url, filename=filename, headers=headers,
+                                warning=warning)
         if dlg.exec():
             v = dlg.values()
             self.m.add(v["url"], save_dir=v["save_dir"], filename=v["filename"], headers=v["headers"],
@@ -310,28 +318,104 @@ class MainWindow(QMainWindow):
         return media.list_formats(payload["url"], headers_from_payload(payload))
 
     def _on_browser_add(self, p: dict):
-        headers = headers_from_payload(p)
-        if p.get("batch"):
-            self.showNormal()
-            self.raise_()
-            self.activateWindow()
-            dlg = BatchDialog(self.m.settings, p["batch"], self)
-            if dlg.exec():
-                for url in dlg.selected_urls():
-                    self.m.add(url, save_dir=dlg.folder.text().strip() or None, headers=headers, start=dlg.start_now)
+        """Requests from the extension, on the GUI thread.
+
+        Only one browser dialog is ever open. Anything interactive that arrives
+        while it is open waits in ``_pending``; when the dialog closes, one
+        waiting item gets the normal dialog and several get a single "Download
+        links" list, so a burst of requests can never chain dozens of modal
+        dialogs (which also used to make the app impossible to quit).
+        """
+        if getattr(self, "_quitting", False):
             return
+        headers = headers_from_payload(p)
+        if p.get("kind") == "media" or p.get("silent"):
+            dup = self.m.find_existing(p["url"], p.get("format") or "")
+            if dup:  # never re-download silently what is already on disk
+                self.statusBar().showMessage(f"Already downloaded: {dup.path}", 8000)
+                if self.tray:
+                    self.tray.showMessage("Already downloaded", dup.filename, QSystemTrayIcon.Information, 4000)
+                return
         if p.get("kind") == "media":
-            d = self.m.add(p["url"], filename=p.get("filename") or None, headers=headers,
-                           kind="media", format=p.get("format") or "")
+            self.m.add(p["url"], filename=p.get("filename") or None, headers=headers,
+                       kind="media", format=p.get("format") or "")
             self.statusBar().showMessage(f"Video download started: {p.get('filename') or p['url']}", 6000)
             return
         if p.get("silent"):
             self.m.add(p["url"], filename=p.get("filename") or None, headers=headers)
             return
+        # the same link clicked twice (or reported twice) within 30 s: ignore
+        now = time.monotonic()
+        recent = self.__dict__.setdefault("_recent_urls", {})
+        for u in [u for u, t in recent.items() if now - t > 30]:
+            del recent[u]
+        if not p.get("batch"):
+            if p["url"] in recent:
+                return
+            recent[p["url"]] = now
+        pending = self.__dict__.setdefault("_pending", [])
+        if getattr(self, "_dialog_open", False):
+            if len(pending) < 500:
+                pending.append(p)
+            return
+        self._dialog_open = True
+        try:
+            self._show_browser_request(p)
+            while pending and not getattr(self, "_quitting", False):
+                items, pending[:] = list(pending), []
+                if len(items) == 1:
+                    self._show_browser_request(items[0])
+                else:
+                    links, hdrs = [], {}
+                    for it in items:
+                        for link in it.get("batch") or [{"url": it["url"], "text": it.get("filename") or ""}]:
+                            links.append(link)
+                            hdrs[link["url"]] = headers_from_payload(it)
+                    self._show_batch(links, hdrs)
+        finally:
+            self._dialog_open = False
+
+    def _on_pair_request(self, origin: str):
+        """An extension PyIDM doesn't know yet wants to talk to it: ask once."""
+        if getattr(self, "_quitting", False):
+            return
+        self._bring_to_front()
+        box = QMessageBox(QMessageBox.Question, "Connect browser extension?",
+                          "A browser extension wants to send downloads to PyIDM:\n\n"
+                          f"{origin}\n\nAllow it only if this is the PyIDM extension you installed. "
+                          "Other extensions will be blocked.", QMessageBox.Yes | QMessageBox.No, self)
+        box.button(QMessageBox.Yes).setText("Allow")
+        box.button(QMessageBox.No).setText("Block")
+        box.button(QMessageBox.Yes).setProperty("primary", True)
+        allowed = box.exec() == QMessageBox.Yes
+        self.api.trust(origin, allowed)
+        if allowed:
+            self.m.update_settings({"trusted_extensions": sorted(self.api.trusted)})
+            self.statusBar().showMessage("Browser extension connected", 5000)
+
+    def _bring_to_front(self):
         self.showNormal()
         self.raise_()
         self.activateWindow()
-        self.add_dialog(url=p["url"], filename=p.get("filename") or "", headers=headers)
+
+    def _show_browser_request(self, p: dict):
+        headers = headers_from_payload(p)
+        if p.get("batch"):
+            self._show_batch(p["batch"], {x["url"]: headers for x in p["batch"]})
+            return
+        self._bring_to_front()
+        dup = self.m.find_existing(p["url"])
+        warn = (f"You already downloaded this on {time.strftime('%d %b %Y', time.localtime(dup.completed_at))}:"
+                f"\n{dup.path}") if dup else ""
+        self.add_dialog(url=p["url"], filename=p.get("filename") or "", headers=headers, warning=warn)
+
+    def _show_batch(self, links: list[dict], headers_by_url: dict):
+        self._bring_to_front()
+        dlg = BatchDialog(self.m.settings, links, self)
+        if dlg.exec() and not getattr(self, "_quitting", False):
+            folder = dlg.folder.text().strip() or None
+            for url in dlg.selected_urls():
+                self.m.add(url, save_dir=folder, headers=headers_by_url.get(url), start=dlg.start_now)
 
     # ----------------------------------------------------------------- closing
     def _cleanup(self):
@@ -345,6 +429,15 @@ class MainWindow(QMainWindow):
         if self.tray:
             self.tray.hide()
 
+    def quit_app(self):
+        """Quit even while dialogs are open: close them first, drop queued requests."""
+        self._quitting = True
+        self.__dict__.get("_pending", []).clear()
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QDialog) and w.isVisible():
+                w.reject()
+        QTimer.singleShot(0, QApplication.quit)
+
     def closeEvent(self, e):
         e.accept()
-        QApplication.quit()
+        self.quit_app()

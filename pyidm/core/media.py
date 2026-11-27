@@ -204,8 +204,10 @@ def list_formats(url: str, headers: dict | None = None) -> dict:
         vsize = _size_of(f, dur)
         # unknown video size -> show no size rather than just the audio's
         size = vsize + (_size_of(best_audio, dur) if vsize and best_audio and not has_audio else 0)
+        w = int(f.get("width") or 0)
+        short = min(h, w) if w else h          # 1080x1920 reel -> "1080p"
         options.append({
-            "label": f"{h}p", "height": h, "ext": "mp4" if merge else f.get("ext", "mp4"),
+            "label": f"{short}p", "height": h, "ext": "mp4" if merge else f.get("ext", "mp4"),
             "size": size, "format": _selector(h, merge), "kind": "video",
             "fps": int(f.get("fps") or 0),
         })
@@ -220,12 +222,28 @@ def list_formats(url: str, headers: dict | None = None) -> dict:
         })
     return {
         "title": info.get("title") or "video",
+        "id": str(info.get("id") or ""),
         "thumbnail": info.get("thumbnail") or "",
         "duration": int(info.get("duration") or 0),
         "site": info.get("extractor_key") or "",
         "ffmpeg": merge,
         "options": options,
     }
+
+
+_MEDIA_EXTS = ("mp4", "mkv", "webm", "m4a", "mp3", "opus", "ogg", "mov", "flv", "ts")
+
+
+def _free_basename(folder: str, base: str) -> str:
+    """``base`` or ``base (2)``… so that no media file with that name exists yet."""
+    def taken(b: str) -> bool:
+        return any(os.path.exists(os.path.join(folder, f"{b}.{e}")) for e in _MEDIA_EXTS)
+    if not taken(base):
+        return base
+    n = 2
+    while taken(f"{base} ({n})"):
+        n += 1
+    return f"{base} ({n})"
 
 
 class _Stop(Exception):
@@ -340,6 +358,12 @@ class MediaTask:
                 if lim:
                     limit = min(limit, lim) if limit else lim
             title = os.path.splitext(d.filename)[0] if d.filename else ""
+            if title and not d.segments:
+                # Different videos can share a title ("Video by nasa" on every
+                # reel). yt-dlp would treat the existing file as "already
+                # downloaded" and hand back the wrong video, so pick a free name.
+                title = _free_basename(d.save_dir, sanitize_filename(title))
+                d.filename = title
             tmpl = (sanitize_filename(title) if title else "%(title).150B") + ".%(ext)s"
             merge = have_ffmpeg()
             base = {

@@ -204,7 +204,9 @@ def test_manager_queue_respects_max_concurrent(server, tmp_path):
 
 def test_api_server_auth():
     added = []
-    api = ApiServer(0, "s3cret", lambda p: added.append(p) or {"ok": True})
+    asked = []
+    api = ApiServer(0, "s3cret", lambda p: added.append(p) or {"ok": True},
+                    trusted={"chrome-extension://paired"}, on_pair_request=asked.append)
     # port 0: let the OS choose, then read it back
     assert api.start()
     port = api._httpd.server_address[1]
@@ -222,6 +224,31 @@ def test_api_server_auth():
     assert post({"Origin": "https://evil.example"}) == 403
     assert post({"X-PyIDM-Token": "wrong"}) == 403
     assert post({"X-PyIDM-Token": "s3cret"}) == 200
-    assert post({"Origin": "chrome-extension://abcdef"}) == 200
-    assert len(added) == 2
+    assert post({"Origin": "chrome-extension://paired"}) == 200
+    # an extension the user never approved is refused, and the app is asked once
+    assert post({"Origin": "chrome-extension://other"}) == 403
+    assert post({"Origin": "chrome-extension://other"}) == 403
+    assert asked == ["chrome-extension://other"]
+    api.trust("chrome-extension://other", True)
+    assert post({"Origin": "chrome-extension://other"}) == 200
+    assert len(added) == 3
+    api.stop()
+
+
+def test_api_rate_limit():
+    from pyidm.core import server as srv
+    api = ApiServer(0, "t", lambda p: {"ok": True})
+    assert api.start()
+    port = api._httpd.server_address[1]
+    codes = []
+    for _ in range(srv.RATE_LIMIT + 3):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/add", data=b'{"url": "https://e.com/x.zip"}',
+            headers={"Content-Type": "application/json", "X-PyIDM-Token": "t"}, method="POST")
+        try:
+            codes.append(urllib.request.urlopen(req).status)
+        except urllib.error.HTTPError as e:
+            codes.append(e.code)
+    assert codes[:srv.RATE_LIMIT] == [200] * srv.RATE_LIMIT
+    assert set(codes[srv.RATE_LIMIT:]) == {429}
     api.stop()

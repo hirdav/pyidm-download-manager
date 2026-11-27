@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PyIDM Integration",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Send downloads and videos from the browser to PyIDM, with an IDM-style 'Download this video' button and quality picker.",
   "permissions": [
     "downloads",

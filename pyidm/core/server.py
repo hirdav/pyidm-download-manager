@@ -7,6 +7,11 @@ Security model
   come from a browser extension (``Origin: chrome-extension://`` or
   ``moz-extension://``, which pages cannot forge) or carry the secret token
   shown in Settings (``X-PyIDM-Token``), which is how scripts/curl use it.
+* Extensions must be **paired**: only extension IDs the user approved in the
+  app are accepted. Any other installed extension gets 403 and the app asks
+  the user once whether to allow it.
+* Rate limit: at most ``RATE_LIMIT`` add requests per minute per caller, so a
+  misbehaving or malicious extension can't flood the queue.
 * POST bodies must be JSON, which forces a CORS pre-flight from any web page;
   we never approve pre-flights from web origins.
 """
@@ -16,6 +21,8 @@ import hmac
 import json
 import logging
 import threading
+import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
@@ -23,12 +30,20 @@ log = logging.getLogger("pyidm.server")
 
 VERSION = "1.0"
 EXT_ORIGINS = ("chrome-extension://", "moz-extension://", "extension://")
+RATE_LIMIT = 30            # add/batch requests per caller per minute
 
 
 class ApiServer:
     def __init__(self, port: int, token: str, on_add: Callable[[dict], dict],
-                 on_formats: Callable[[dict], dict] | None = None):
+                 on_formats: Callable[[dict], dict] | None = None,
+                 trusted: set[str] | None = None,
+                 on_pair_request: Callable[[str], None] | None = None):
         self.port = port
+        self.trusted = set(trusted or ())          # approved extension origins
+        self.on_pair_request = on_pair_request
+        self._asked: set[str] = set()
+        self._hits: dict[str, deque] = {}
+        self._rate_lock = threading.Lock()
         self.token = token
         self.on_add = on_add
         self.on_formats = on_formats
@@ -43,12 +58,29 @@ class ApiServer:
                 log.debug(fmt, *args)
 
             # -- helpers
-            def _origin_ok(self) -> bool:
-                origin = self.headers.get("Origin", "")
-                if origin.startswith(EXT_ORIGINS):
-                    return True
+            def _auth(self) -> str:
+                """'ok', 'pair' (unknown extension: ask the user) or 'deny'."""
                 tok = self.headers.get("X-PyIDM-Token", "")
-                return bool(tok) and hmac.compare_digest(tok, server.token)
+                if tok and hmac.compare_digest(tok, server.token):
+                    return "ok"
+                origin = self.headers.get("Origin", "")
+                if not origin.startswith(EXT_ORIGINS):
+                    return "deny"
+                if origin in server.trusted:
+                    return "ok"
+                if server.on_pair_request and origin not in server._asked:
+                    server._asked.add(origin)
+                    server.on_pair_request(origin)
+                return "pair"
+
+            def _origin_ok(self) -> bool:
+                return self._auth() == "ok"
+
+            def _deny(self):
+                if self._auth() == "pair":
+                    return self._send(403, {"error": "pairing_required",
+                                            "message": "Allow this extension in the PyIDM window"})
+                return self._send(403, {"error": "forbidden"})
 
             def _send(self, code: int, body: dict) -> None:
                 data = json.dumps(body).encode()
@@ -94,7 +126,10 @@ class ApiServer:
                 if self.path not in ("/add", "/ping", "/formats", "/batch"):
                     return self._send(404, {"error": "not found"})
                 if not self._origin_ok():
-                    return self._send(403, {"error": "forbidden"})
+                    return self._deny()
+                if self.path in ("/add", "/batch") and not server._allow_rate(
+                        self.headers.get("Origin") or "token"):
+                    return self._send(429, {"error": "too many requests, slow down"})
                 if self.path == "/ping":
                     # POST so Chrome attaches the extension Origin header (it omits it on GET)
                     return self._send(200, {"app": "pyidm", "version": VERSION})
@@ -134,6 +169,24 @@ class ApiServer:
         self._thread.start()
         log.info("API listening on http://127.0.0.1:%s", self.port)
         return True
+
+    def _allow_rate(self, caller: str) -> bool:
+        now = time.monotonic()
+        with self._rate_lock:
+            q = self._hits.setdefault(caller, deque())
+            while q and now - q[0] > 60:
+                q.popleft()
+            if len(q) >= RATE_LIMIT:
+                return False
+            q.append(now)
+            return True
+
+    def trust(self, origin: str, allowed: bool) -> None:
+        """Record the user's answer to a pairing prompt."""
+        if allowed:
+            self.trusted.add(origin)
+        else:
+            self.trusted.discard(origin)
 
     def stop(self) -> None:
         if self._httpd:

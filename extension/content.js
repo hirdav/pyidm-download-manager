@@ -81,15 +81,81 @@
   function eligible(v) {
     const r = v.getBoundingClientRect();
     if (r.width < MIN_W || r.height < MIN_H || r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) return false;
-    if (r.width * 1.35 <= r.height || r.width >= 3 * r.height) return false; // banners / odd strips
+    // only extreme strips are skipped: portrait 9:16 reels/shorts must pass
+    if (r.width > 4 * r.height || r.height > 3 * r.width) return false;
     const cs = getComputedStyle(v);
     if (cs.visibility === "hidden" || cs.display === "none" || +cs.opacity === 0) return false;
-    // silent looping "cover" videos are page backgrounds, not something to download
-    if (cs.objectFit === "cover" && v.loop && v.muted) return false;
+    // silent looping "cover" videos are usually page backgrounds, but reels look
+    // the same, so a video that belongs to a post (has a permalink) always counts
+    if (cs.objectFit === "cover" && v.loop && v.muted && permalinkFor(v) === location.href.split("#")[0]) return false;
     return true;
   }
 
   // IDM-style title: drop "(3) " unread counters, ▶ markers and the " - Site" suffix.
+  // Link to the post/reel a <video> belongs to. On feeds (Instagram reels,
+  // X, TikTok, Facebook, Shorts) the page URL is not the video you're looking
+  // at, so we look for the nearest permalink around the element itself.
+  const PERMALINK = [
+    /\/(?:reels?|p|tv)\/(?!audio\b)[A-Za-z0-9_-]{5,}/,   // Instagram
+    /\/status\/\d+/,                                   // X / Twitter
+    /\/video\/\d+/,                                    // TikTok
+    /\/shorts\/[A-Za-z0-9_-]{6,}/,                      // YouTube Shorts
+    /\/(?:reel|videos)\/\d+|\/watch\/?\?v=\d+/,          // Facebook
+  ];
+  const isPermalink = (href) => PERMALINK.some((re) => re.test(href));
+
+  function mostVisibleVideo() {
+    let best = null, bestArea = 0;
+    for (const v of videos) {
+      if (!v.isConnected) continue;
+      const r = v.getBoundingClientRect();
+      const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
+      const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+      if (w * h > bestArea) { bestArea = w * h; best = v; }
+    }
+    return best;
+  }
+
+  function permalinkFor(video) {
+    const here = location.href.split("#")[0];
+    if (!video) return here;
+    // 1. reels/shorts feeds rewrite the address bar to the reel on screen
+    if (isPermalink(location.pathname + location.search) && mostVisibleVideo() === video) return here;
+    // 2. feeds wrap each post in an <article>: its first permalink is the post
+    const art = video.closest('article, [role="article"]');
+    if (art) {
+      const link = firstPermalink(art);
+      if (link) return link;
+    }
+    // 3. otherwise the nearest container that holds only this video
+    let el = video.parentElement;
+    for (let depth = 0; el && el !== document.body && depth < 14; depth++, el = el.parentElement) {
+      if (el.querySelectorAll("video").length > 1) break;   // reached the whole feed
+      const link = firstPermalink(el);
+      if (link) return link;
+    }
+    return here;
+  }
+
+  // First permalink inside `root`, trimmed to the permalink itself
+  // ("/p/ID/liked_by/" -> "/p/ID/").
+  function firstPermalink(root) {
+    for (const a of root.querySelectorAll("a[href]")) {
+      const href = a.getAttribute("href") || "";
+      for (const re of PERMALINK) {
+        const m = href.match(re);
+        if (!m) continue;
+        try {
+          const u = new URL(href, location.href);
+          const at = u.pathname.indexOf(m[0]);
+          if (at >= 0) return u.origin + u.pathname.slice(0, at + m[0].length) + (m[0].includes("?") ? "" : "/");
+          return u.origin + u.pathname + u.search;   // e.g. Facebook /watch/?v=123
+        } catch { /* bad href */ }
+      }
+    }
+    return "";
+  }
+
   function cleanTitle() {
     const og = document.querySelector('meta[property="og:title"]')?.content;
     let t = (top === window ? document.title : "") || og || document.title || "";
@@ -183,6 +249,7 @@
     panelOpen = true;
     const title = cleanTitle();
     const videoSrc = video?.currentSrc || video?.src || "";
+    const permalink = permalinkFor(video);
 
     const pr = pill.getBoundingClientRect();
     panel.style.display = "block";
@@ -196,13 +263,19 @@
       const s = state.streams;
       if (!s?.title || /^(Generic|HTML5MediaEmbed)$/i.test(s.site || "")) return title;
       if (document.title && s.title.startsWith(document.title)) return title; // just the raw page title
+      // social sites give every clip the same title ("Video by nasa"): add the id
+      if (s.id && /^(Instagram|TikTok|Twitter|Facebook|FacebookReel)$/i.test(s.site || "") && !s.title.includes(s.id)) {
+        return `${s.title} ${s.id}`;
+      }
       return s.title;
     };
 
     const render = () => {
       let html = head + meta({ ...(state.streams || {}), title: bestTitle() });
       const s = state.streams;
-      if (s?.appDown) {
+      if (s?.pairing) {
+        html += `<div class="note"><b>Allow this extension in PyIDM.</b><br>PyIDM is showing a “Connect browser extension?” prompt — click Allow, then click the button again.</div>`;
+      } else if (s?.appDown) {
         html += `<div class="note"><b>PyIDM isn't running.</b><br>Start the PyIDM app, then click the button again.</div>`;
       } else {
         if (s?.options?.length) {
@@ -242,7 +315,7 @@
 
     render();
     send({ type: "grab:files", videoSrc }).then((r) => { state.files = r?.files || []; render(); });
-    send({ type: "grab:streams", frameUrl: location.href }).then((r) => {
+    send({ type: "grab:streams", frameUrl: location.href, pageUrl: permalink }).then((r) => {
       state.streams = r || { options: [], error: "No response from the extension" };
       render();
     });

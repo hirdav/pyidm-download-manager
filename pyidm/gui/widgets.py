@@ -11,17 +11,19 @@ from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QApplication, QWidget
 from ..core.models import Download, Status
 from ..core.utils import human_eta, human_size, human_speed
 
-ACCENT = QColor("#2f7de1")
-DONE = QColor("#2e9e5b")
-ERROR = QColor("#d64545")
-PAUSED = QColor("#c9952b")
+from .theme import T
+
+ACCENT = QColor(T.primary)
+DONE = QColor(T.done)
+ERROR = QColor(T.error)
+PAUSED = QColor(T.paused)
 
 STATUS_COLOR = {
     Status.DOWNLOADING: ACCENT,
     Status.COMPLETED: DONE,
     Status.ERROR: ERROR,
     Status.PAUSED: PAUSED,
-    Status.QUEUED: QColor("#7a8699"),
+    Status.QUEUED: QColor(T.queued),
 }
 
 
@@ -71,10 +73,24 @@ class DownloadTableModel(QAbstractTableModel):
         self.rows = [d for d in self.manager.snapshot() if self.filter(d)]
         self.endResetModel()
 
+    LIVE_COLS = (1, 2, 3, 4, 5)       # size, progress, speed, ETA, status
+
     def tick(self) -> None:
-        """Repaint live values (speed, progress) without resetting selection."""
-        if self.rows:
-            self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(self.COLUMNS) - 1))
+        """Repaint only rows whose live values changed since the last tick.
+
+        Idle rows cost nothing, so a long download list stays cheap to show.
+        """
+        last = self.__dict__.setdefault("_last_seen", {})
+        first = last_col = None
+        for r, d in enumerate(self.rows):
+            sig = (d.status, d.downloaded, int(d.speed), d.active_connections, d.size, d.error)
+            if last.get(d.id) != sig:
+                last[d.id] = sig
+                first = r if first is None else first
+                last_col = r
+        if first is not None:
+            self.dataChanged.emit(self.index(first, self.LIVE_COLS[0]),
+                                  self.index(last_col, self.LIVE_COLS[-1]))
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -120,8 +136,10 @@ class DownloadTableModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole and col in (1, 3, 4):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.DecorationRole and col == 0:
-            style = QApplication.style()
-            return style.standardIcon(QStyle.SP_FileIcon)
+            icon = self.__dict__.get("_file_icon")
+            if icon is None:
+                icon = self._file_icon = QApplication.style().standardIcon(QStyle.SP_FileIcon)
+            return icon
         return None
 
 
