@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { font: 13px system-ui, sans-serif; width: 320px; margin: 0; padding: 12px 14px; color: #1d2433; }
+    h1 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+    h1 img { width: 20px; height: 20px; }
+    h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #6b7385; margin: 14px 0 6px; }
+    .status { padding: 6px 8px; border-radius: 6px; margin-bottom: 4px; background: #eef1f6; }
+    .ok { background: #e3f4ea; color: #1f7a45; }
+    .bad { background: #fbe9e9; color: #a83232; }
+    label { display: block; margin: 8px 0 4px; }
+    input[type=number], input[type=text], textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 4px 6px; }
+    textarea { height: 56px; resize: vertical; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    button { border: 0; border-radius: 6px; background: #2f7de1; color: white; font: inherit; cursor: pointer; }
+    #save { margin-top: 10px; width: 100%; padding: 6px; }
+    small { color: #6b7385; }
+    .media { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 6px; background: #f2f5fa; margin-bottom: 4px; }
+    .media .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .media .k { font-size: 11px; font-weight: 700; color: #2f7de1; min-width: 34px; }
+    .media .s { color: #6b7385; font-size: 11px; }
+    .media button { padding: 3px 8px; font-size: 12px; }
+    .media button:disabled { background: #2e9e5b; }
+    details summary { cursor: pointer; color: #6b7385; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1><img src="icons/icon48.png" alt="" />PyIDM</h1>
+  <div id="status" class="status">Checking app…</div>
+
+  <h2>Media on this page</h2>
+  <div id="media"><small>Nothing detected yet. Play the video, then reopen this popup.</small></div>
+
+  <details>
+    <summary>Settings</summary>
+    <label class="row"><input type="checkbox" id="enabled" /> Capture downloads automatically</label>
+    <label for="port">App port</label>
+    <input type="number" id="port" min="1024" max="65535" />
+    <label for="minSizeKB">Ignore files smaller than (KB, 0 = none)</label>
+    <input type="number" id="minSizeKB" min="0" />
+    <label for="extensions">File types to capture</label>
+    <textarea id="extensions"></textarea>
+    <label for="excludeSites">Never capture on these sites</label>
+    <input type="text" id="excludeSites" placeholder="example.com, drive.google.com" />
+    <small>Hold <b>Alt</b> while clicking a link to let the browser download it instead. Right-click a page → “Download all links with PyIDM”.</small>
+    <button id="save">Save</button>
+  </details>
+  <script src="popup.js"></script>
+</body>
+</html>
