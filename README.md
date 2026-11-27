@@ -121,6 +121,10 @@ file mid-download, then check every result byte-for-byte with SHA-256.
 
 ## How it works
 
+> For the full design write-up, including what we learned by studying IDM
+> with [REA](https://github.com/morluto/rea) and how PyIDM compares, see
+> **[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)**.
+
 ```
 pyidm/
 ├── core/                  # no GUI imports: usable headless or from another UI
