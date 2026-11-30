@@ -178,6 +178,40 @@ curl -X POST http://127.0.0.1:9614/add \
   -d '{"url": "https://example.com/big.iso", "silent": true}'
 ```
 
+## Why Python (and not Go or Rust)
+
+A download manager is limited by the network, not by the language, and the
+video grabbing depends on a Python library.
+
+- **`yt-dlp` is a Python library.** PyIDM imports it directly, which gives
+  extractors for hundreds of sites, format selection and progress hooks
+  in-process. From Go or Rust you would have to bundle the `yt-dlp` binary and
+  parse its output as a subprocess, or rewrite the extractors.
+- **Downloads are I/O-bound.** Workers spend their time waiting on sockets and
+  disk, and `requests` releases the GIL while waiting, so Python threads give
+  real parallelism for multi-connection downloads. A faster language would
+  barely change download throughput.
+- **The GUI toolkit is mature.** PySide6 gives the full Qt toolkit: tables,
+  tray, dialogs, theming. Go's GUI options are thinner for a desktop app like
+  this.
+- **The codebase stays small.** The whole app is a few thousand lines with
+  three dependencies.
+
+Go or Rust would be better in these respects:
+
+- **Distribution.** Go produces one small static binary. PyIDM needs
+  PyInstaller, and the bundle with Qt is much larger.
+- **Startup time and memory.** Both are heavier with Python and Qt.
+- **Very high concurrency.** Thousands of simultaneous connections are cheaper
+  with goroutines than with OS threads. PyIDM runs a handful of connections per
+  file, so it never gets near that.
+- **CPU-heavy work.** Hashing or decrypting large files in pure Python would
+  hit the GIL.
+
+For a headless CLI downloader like `aria2`, with no GUI and no video-site
+extraction, Go would be the better choice. For a desktop app whose key feature
+depends on `yt-dlp`, Python fits.
+
 ## Roadmap
 
 - Ramp connections up gradually and race the last slow segment on two connections
